@@ -1,0 +1,4 @@
+__pycache__/
+*.pyc
+qa_audit_runs.log
+.DS_Store
