@@ -552,6 +552,64 @@ def style_watch():
                      "watchlist): " + "; ".join(kept))
 
 
+# ── 11. Did a banned rhetorical habit reach the site? ───────────────
+# House rule (Sep 9 2026): no empty emphasis ("... That is the whole cushion.")
+# and no staged reflection ("worth sitting with", "let that sink in"). The engine
+# repairs or blocks these before publishing, so a hit here means that gate did
+# not run or did not hold. Self-contained copy of the exact-phrase list and the
+# main sentence shapes; the audit never imports engine code. The Memo is paid,
+# so only its public teaser is visible here.
+
+_STAGED = [
+    r"worth\s+sitting\s+with", r"\bsit(?:s|ting)?\s+with\s+(?:that|this|it|those|these)\b",
+    r"\blet\s+(?:that|this|it)\s+sink\s+in\b", r"\btake\s+a\s+(?:moment|minute|second)\s+to\s+(?:absorb|take\s+in|digest)\b",
+    r"\bpause\s+on\s+that\b", r"\bworth\s+(?:pausing|dwelling|lingering)\s+on\b",
+    r"\b(?:that|this|it)\s+deserves\s+a\s+(?:pause|moment)\b",
+]
+_CROWN = [
+    r"\b(?:is|was|['’]s)\s+the\s+(?:whole|entire)\s+(?:point|story|problem|opportunity|cushion|game|ballgame|job|lever|difference|lesson|picture|question|answer)\b",
+    r"(?:^|[.!?]\s+)(?:and\s+)?(?:that|this|which)\s*(?:is|['’]s)\s+(?:the\s+(?:point|story|job|game|difference|lesson|takeaway|kicker|cushion)|all\s+it\s+is|what\s+(?:this|it)\s+(?:really\s+)?comes\s+down\s+to)\s*(?=[.!?]|$)",
+    r"\b(?:that|this|which)\s+tells\s+you\s+everything\b",
+]
+_RHETORIC_CATS = {95: "Data Wire", 96: "News Wire", 97: "Fed Watch", 98: "Weekly Outlook",
+                  99: "Morning Bell", 103: "Weekly Brief", 104: "The Memo (public teaser only)"}
+
+
+def _plain(html_text):
+    t = re.sub(r"<(script|style)[^>]*>.*?</\1>", " ", html_text or "", flags=re.S)
+    t = re.sub(r"<[^>]+>", " ", t)
+    t = t.replace("&#8217;", "'").replace("&#8216;", "'").replace("&nbsp;", " ").replace("&amp;", "&")
+    # quoted source text (20+ chars) is exempt
+    t = re.sub(r"[\"\u201c][^\"\u201c\u201d\n]{20,}?[\"\u201d]", " ", t)
+    return re.sub(r"\s+", " ", t)
+
+
+def check_no_banned_rhetoric():
+    since = (datetime.now(timezone.utc) - timedelta(hours=48)).strftime("%Y-%m-%dT%H:%M:%S")
+    try:
+        posts = get("posts", categories=",".join(str(c) for c in _RHETORIC_CATS), per_page=20,
+                    after=since, _fields="id,link,title,content,excerpt,categories")
+    except Exception as e:
+        add("MEDIUM", "Could not check for banned rhetoric", str(e), "Re-run.")
+        return
+    for p in posts:
+        cat = next((n for c, n in _RHETORIC_CATS.items() if c in (p.get("categories") or [])), "post")
+        text = _plain(p["title"]["rendered"]) + " " + _plain(p["excerpt"]["rendered"]) + " " + _plain(p["content"]["rendered"])
+        hits = []
+        for rx in _STAGED + _CROWN:
+            for m in re.finditer(rx, text, flags=re.I):
+                snip = m.group(0).strip(" .")
+                if snip.lower() not in [h.lower() for h in hits]:
+                    hits.append(snip)
+        if hits:
+            add("MEDIUM", f"BANNED RHETORIC PUBLISHED IN {cat.upper()}",
+                f"{_plain(p['title']['rendered'])} ({p['link']}) contains: " + "; ".join(f'"{h}"' for h in hits[:4])
+                + ". The Sep 9 2026 house rule bans empty emphasis and staged reflection; the engine should have repaired or blocked this.",
+                "Fix the live copy (delete the crowning sentence; reword the heading to state the question). "
+                "Then confirm the engine gate deployed: on the server, cd /opt/ON1010 && grep -c enforce_rhetoric content_generator.py "
+                "(should be 8 or more) and check on1010_engine.log for 'empty-emphasis/staged-reflection'.")
+
+
 CHECKS = [
     ("site reachable", check_site_up),
     ("paid content sealed", check_premium_sealed),
@@ -563,6 +621,7 @@ CHECKS = [
     ("letters not repeating", check_letters_not_repeating),
     ("long view published", check_long_view_fresh),
     ("memo published", check_memo_fresh),
+    ("no banned rhetoric published", check_no_banned_rhetoric),
 ]
 
 
