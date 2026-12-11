@@ -217,14 +217,18 @@ def check_bell_published():
 # degrades quietly would otherwise report guidance it never actually applied.
 
 THEMES = {
-    "fed": ["fed", "powell", "warsh", "fomc", "rate cut", "rate hike", "central bank"],
+    "fed": ["fed", "powell", "warsh", "fomc", "rate cut", "rate hike", "central bank",
+            "bond", "yield", "treasury", "10-year", "2-year"],
     "inflation": ["inflation", "cpi", "pce", "ppi", "price"],
     "labor": ["jobs", "payroll", "employment", "unemployment", "labor", "hiring", "jobless"],
     "energy": ["oil", "energy", "crude", "gas", "opec"],
     "housing": ["housing", "mortgage", "home", "construction"],
     "growth": ["gdp", "growth", "recession", "expansion"],
     "trade": ["tariff", "trade", "import", "export", "supply chain"],
-    "markets": ["stock", "market", "s&p", "nasdaq", "yield", "treasury", "vix", "rotation"],
+    # Bare "market" is left out on purpose: it appears in "bond market", "jobs
+    # market" and "housing market", which inflated this bucket.
+    "markets": ["stock", "equities", "s&p", "nasdaq", "dow", "vix", "rotation",
+                "defensive", "sector", "rally", "selloff", "sell-off"],
     "geopolitics": ["china", "russia", "ukraine", "iran", "brazil", "geopolit"],
     # A theme with no bucket can never be reported as over-covered, which makes
     # this list the ceiling on what the audit is able to see. These four cover
@@ -322,8 +326,120 @@ def check_no_repetition():
         add("MEDIUM", "THE MORNING BELL IS REPEATING ITSELF",
             f"'{top}' is {n} of the last {total} issues ({share:.0%}), over the 50% ceiling. "
             f"Repetition is what killed the daily email the first time.",
-            "Check that coverage_budget.compute_budget() is returning data — it returns [] "
-            "silently on a network error and the Bell then writes blind.")
+            "On the DigitalOcean console for on1010-engine, run: "
+            "journalctl -u on1010 --since '3 days ago' | grep -i 'coverage budget\\|variety'. "
+            "A 'BLIND' line means the Bell could not read its archive that morning.")
+
+
+# ── 5b. Is the Bell repeating its headline or its story shape? ──────
+# Topic share alone misses the commoner failure: every issue on a different topic,
+# told the same way. This reads the newest Bell's headline and opening and compares
+# them with the Bells before it. Standalone patterns, no engine code.
+
+BELL_FRAMES = [
+    ("surface vs underneath",
+     r"\b(?:on|beneath|below|under(?:neath)?)\s+(?:the|that|this)\s+(?:calm\s+|quiet\s+)?surface\b"
+     r"|\bunder\s+the\s+hood\b|\bcalm\s+on\s+the\s+surface\b"),
+    ("tells a different story",
+     r"\btell(?:s|ing)?\s+(?:a|you\s+a|us\s+a)\s+(?:different|messier|more\s+\w+|another)\s+story\b"
+     r"|\bstory\s+(?:is|gets)\s+more\s+complicated\b"),
+    ("something is being ignored",
+     r"\b(?:nobody|no\s+one)\s+(?:is\s+)?(?:watching|talking|discussing|pricing|wants)\b"
+     r"|\b(?:is|are)\s+(?:trying\s+to\s+|quietly\s+)?ignor(?:e|ing)\b|\bignored\b"
+     r"|\b(?:most\s+(?:people|investors|coverage)|the\s+headlines?)\s+(?:will\s+|are\s+)?(?:miss|ignore|gloss)"
+     r"|\bwalking\s+past\b|\bmost\s+investors\s+ignore\b"),
+    ("worth watching / decoding",
+     r"\bworth\s+(?:watching|reading|decoding|noting|paying\s+attention\s+to)\b"
+     r"|\bdeserves\s+more\s+(?:of\s+your\s+)?(?:attention|scrutiny)\b"),
+    ("here is the twist / tension",
+     r"\bhere\s+is\s+the\s+(?:twist|tension|catch)\b|\bthe\s+twist\s+(?:most|that)\b"),
+    ("market is sending / flashing a message",
+     r"\b(?:sending|flashing)\s+(?:a|an|two)\s+(?:\w+\s+)?(?:message|messages|signal|warning)s?\b"),
+    ("bond market reacts like a person",
+     r"\b(?:bond\s+market|bonds)\s+(?:is\s+not|isn['’]t|aren['’]t|didn['’]t|doesn['’]t|is\s+quietly)\s+"
+     r"(?:celebrating|buying\s+it|care|get\s+the\s+memo|agreeing)\b"
+     r"|\bbond\s+market\s+(?:has\s+an\s+opinion|saw\s+it\s+coming|has\s+a\s+theory)\b"),
+]
+
+
+def _bell_frames(text):
+    return [label for label, rx in BELL_FRAMES if re.search(rx, text or "", flags=re.I)]
+
+
+def _opening(html_text, words=120):
+    t = re.sub(r"<[^>]+>", " ", html_text or "")
+    import html as _h
+    return " ".join(_h.unescape(t).split()[:words])
+
+
+def _bell_headline_echoes(title, priors_newest_first):
+    """Shared two-word phrase with the last 5 headlines, or half the content words
+    shared with any of the last 10. Placeholder titles count as a finding."""
+    if not title or re.match(r"^\s*the\s+morning\s+bell\b", title, flags=re.I):
+        return ["it has no real headline (placeholder title)"]
+    cand = _content_words(title)
+    if not cand:
+        return []
+    cset = set(cand)
+    cbi = {(cand[i], cand[i + 1]) for i in range(len(cand) - 1)}
+    out = []
+    for i, prior in enumerate(priors_newest_first[:10]):
+        pw = _content_words(prior)
+        if not pw or re.match(r"^\s*the\s+morning\s+bell\b", prior, flags=re.I):
+            continue
+        if i < 5:
+            for a, b in sorted(cbi & {(pw[j], pw[j + 1]) for j in range(len(pw) - 1)}):
+                out.append('reuses "%s %s" from "%s"' % (a, b, prior))
+        shared = cset & set(pw)
+        if len(shared) >= 2 and len(shared) * 2 >= min(len(cset), len(set(pw))):
+            out.append('shares %s with "%s"' % (", ".join(sorted(shared)), prior))
+    seen, uniq = set(), []
+    for r in out:
+        if r not in seen:
+            seen.add(r)
+            uniq.append(r)
+    return uniq
+
+
+def check_bell_shape_fresh():
+    """Did the newest Bell reuse a recent headline or the house's stock story frames?"""
+    try:
+        posts = get("posts", categories=99, per_page=11, orderby="date", order="desc",
+                    _fields="title,date,link,content")
+    except Exception as e:
+        add("MEDIUM", "Could not check Bell headlines and framing", str(e), "Re-run.")
+        return
+    if len(posts) < 4:
+        return
+
+    titles = [_clean_title(p) for p in posts]
+    texts = [t + " " + _opening(p["content"]["rendered"]) for t, p in zip(titles, posts)]
+    newest, priors = titles[0], titles[1:]
+
+    echoes = _bell_headline_echoes(newest, priors)
+    frames_new = _bell_frames(texts[0])
+    framed = sum(1 for t in texts if _bell_frames(t))
+    prior_counts = {}
+    for t in texts[1:]:
+        for lab in set(_bell_frames(t)):
+            prior_counts[lab] = prior_counts.get(lab, 0) + 1
+    reused = [lab for lab in frames_new
+              if lab in _bell_frames(newest) or prior_counts.get(lab, 0) >= 2]
+
+    if echoes or reused:
+        bits = []
+        if echoes:
+            bits.append("headline " + "; ".join(echoes[:3]))
+        if reused:
+            bits.append("reuses the stock frame(s): " + ", ".join(reused))
+        add("MEDIUM", "THE MORNING BELL REPEATED A HEADLINE OR STORY SHAPE",
+            '"%s" (%s): %s. Stock frames appear in %d of the last %d Bells.'
+            % (newest, posts[0]["date"][:10], "; ".join(bits), framed, len(texts)),
+            "The engine's variety check is advisory and publishes anyway when its one redraft "
+            "does not help. On the DigitalOcean console for on1010-engine, run: "
+            "journalctl -u on1010 --since '6 hours ago' | grep -i 'variety'. "
+            "A 'REPEATED BELL' line confirms the check ran and lost; no 'variety' lines at "
+            "all means the change is not deployed.")
 
 
 def check_letter_headline_fresh():
@@ -617,6 +733,7 @@ CHECKS = [
     ("no retired product publishing", check_no_zombies),
     ("morning bell published", check_bell_published),
     ("bell not repeating", check_no_repetition),
+    ("bell headline and shape fresh", check_bell_shape_fresh),
     ("letter headlines fresh", check_letter_headline_fresh),
     ("letters not repeating", check_letters_not_repeating),
     ("long view published", check_long_view_fresh),
