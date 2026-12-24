@@ -48,6 +48,14 @@ except Exception:
 # anonymous request again, the paywall has regressed.
 PREMIUM_CATS = {101: "The Invisible Hand", 102: "The Signal Report", 104: "The Memo"}
 
+# Posts in those categories dated on or before this day are free on purpose, so their
+# full text is expected. Anything dated later is still checked.
+FREE_ARCHIVE_THROUGH = "2026-12-17"
+
+# Publications on a planned pause. A missed edition is expected while a category is
+# listed here. Take it out when the publication restarts and the check comes back.
+PAUSED_CATS = {104}
+
 # Categories that are FREE and must keep serving their full text. These guard against
 # a gate that over-reaches and silently strangles the free content.
 FREE_CATS = {99: "The Morning Bell", 95: "Data Wire", 96: "News Wire",
@@ -88,18 +96,22 @@ def get(path, **params):
 def check_premium_sealed():
     for cat, name in PREMIUM_CATS.items():
         try:
-            posts = get("posts", categories=cat, per_page=20, _fields="id,title,content,link")
+            posts = get("posts", categories=cat, per_page=20,
+                        _fields="id,date,title,content,link")
         except Exception as e:
             add("MEDIUM", f"Could not check {name}", str(e), "Re-run; if it persists the site or API is down.")
             continue
         for p in posts:
+            # A post with no date is treated as new, so it is checked, never skipped.
+            if (p.get("date") or "9999")[:10] <= FREE_ARCHIVE_THROUGH:
+                continue
             w = words_of(p.get("content", {}).get("rendered", ""))
             if w > PREMIUM_MAX_WORDS:
                 add("HIGH", f"PAID CONTENT IS PUBLIC: {name}",
                     f"Post {p['id']} returns {w} words to an anonymous API request "
                     f"(expected under {PREMIUM_MAX_WORDS}). {p.get('link','')}",
-                    "Check Code Snippet #39 'ON1010 Premium Server Gate' is ACTIVE and scope=global. "
-                    "front-end scope does NOT cover /wp-json/.")
+                    "Unpublish this one post first, then find what published it. Do not switch on "
+                    "the category-wide gate: it would also lock the older posts that are free on purpose.")
 
 
 # ── 2. Did the gate strangle the free content? ──────────────────────
@@ -552,6 +564,8 @@ def check_long_view_fresh():
 # missed send must be catchable ALL week, not only on send day.
 
 def check_memo_fresh():
+    if 104 in PAUSED_CATS:
+        return  # planned pause, so a missing edition is correct
     now = datetime.now(timezone.utc)
     days_since_wed = (now.weekday() - 2) % 7
     last_wed = (now - timedelta(days=days_since_wed)).date()
